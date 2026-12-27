@@ -68,11 +68,13 @@ async def stream_upload(request: Request, target: Path, max_bytes: int,
         st.header_value += data[start:end]
 
     def on_header_end():
-        st.headers[st.header_field.decode("latin-1").lower()] = st.header_value.decode("utf-8", "replace")
+        # Keep the raw bytes: browsers and curl send UTF-8 filenames, and parse_options_header()
+        # would re-encode a str as latin-1 and crash on characters such as "｜" or emoji.
+        st.headers[st.header_field.decode("latin-1").lower()] = bytes(st.header_value)
         st.header_field, st.header_value = bytearray(), bytearray()
 
     def on_headers_finished():
-        _, disp = parse_options_header(st.headers.get("content-disposition", ""))
+        _, disp = parse_options_header(st.headers.get("content-disposition", b""))
         st.name = disp.get(b"name", b"").decode("utf-8", "replace")
         filename = disp.get(b"filename")
         if st.name == file_field and filename is not None:
