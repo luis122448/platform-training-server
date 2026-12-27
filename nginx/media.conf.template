@@ -1,0 +1,61 @@
+# media-nginx: serves the HLS ladders written by media-worker, behind signed URLs.
+# Rendered by the official nginx image (envsubst, NGINX_ENVSUBST_FILTER=MEDIA_) into conf.d/default.conf.
+# Kept in sync with the ConfigMap media-nginx-config in platform-training-bash/kubernetes/50-media.yml.
+#
+# URL:  /media/<md5>/<expires>/<video-id>/<file>
+#       <file> = master.m3u8 | thumbnail.jpg | 480p/index.m3u8 | 480p/seg_0001.ts | ...
+# The token lives in the path, so players resolving relative URIs keep it automatically.
+# md5 = base64url(md5("<expires>/media/<video-id>/ <secret>")), see app/signing.py.
+
+map $uri $media_cache_control {
+    ~\.ts$    "private, max-age=21600, immutable";
+    ~\.m3u8$  "private, max-age=300";
+    default   "private, max-age=3600";
+}
+
+server {
+    listen 80 default_server;
+    server_name _;
+    server_tokens off;
+
+    sendfile on;
+    tcp_nopush on;
+    open_file_cache max=2000 inactive=60s;
+    open_file_cache_valid 30s;
+    open_file_cache_errors off;
+
+    location = /healthz {
+        access_log off;
+        default_type text/plain;
+        return 200 "ok\n";
+    }
+
+    location ~ "^/media/(?<st>[A-Za-z0-9_-]{22})/(?<exp>[0-9]{1,12})/(?<vid>[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/(?<file>(?:[0-9]{3,4}p/)?[A-Za-z0-9_-]+\.(?:m3u8|ts|jpg))$" {
+        secure_link $st,$exp;
+        secure_link_md5 "$exp/media/$vid/ ${MEDIA_SIGNING_SECRET}";
+        # "" = bad/missing signature, "0" = expired: both are 403
+        if ($secure_link = "")  { return 403; }
+        if ($secure_link = "0") { return 403; }
+
+        types {
+            application/vnd.apple.mpegurl m3u8;
+            video/mp2t                    ts;
+            image/jpeg                    jpg;
+        }
+        alias /data/media/$vid/$file;
+
+        # Same-origin only: no Access-Control-Allow-Origin is ever sent.
+        add_header Cache-Control $media_cache_control always;
+        add_header Cross-Origin-Resource-Policy same-origin always;
+        add_header X-Content-Type-Options nosniff always;
+    }
+
+    # Anything else under /media (unsigned, malformed, other files) is forbidden.
+    location /media/ {
+        return 403;
+    }
+
+    location / {
+        return 404;
+    }
+}
